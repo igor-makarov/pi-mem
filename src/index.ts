@@ -109,7 +109,7 @@ export default function egoMemory(pi: ExtensionAPI): void {
         );
       }
 
-      const header = `${theme.fg("toolTitle", theme.bold("memory_write "))}${theme.fg("muted", details.target)} ${theme.fg("dim", details.fileName)}`;
+      const header = `${theme.fg("toolTitle", theme.bold("memory_write "))}${theme.fg("muted", details.target)} ${theme.fg("dim", details.path)}`;
       const content = details.content
         .split("\n")
         .map((line) => theme.fg("toolOutput", line))
