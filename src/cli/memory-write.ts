@@ -6,7 +6,7 @@ import {
 import { fail, print, resolveCliMemoryDir, runCli } from "./shared.ts";
 
 const USAGE =
-  "Usage: memory-write <long-term|daily> [--replace <entry-file>] <content>";
+  "Usage: memory-write <long-term|daily> [--replace <entry-id-or-file>] <content>";
 
 await runCli(async () => {
   const args = process.argv.slice(2);

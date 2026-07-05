@@ -43,7 +43,7 @@ export default function piMemory(pi: ExtensionAPI): void {
     name: "memory_write",
     label: "Memory Write",
     description:
-      "Write a persistent memory entry to long-term or daily memory.",
+      "Write persistent memory: append/replace long-term entries in MEMORY.md or write daily entries.",
     promptSnippet: "Write persistent daily or long-term memory entries",
     promptGuidelines: [
       "Use memory_write for durable facts, decisions, preferences, and day-to-day session notes that should persist across conversations.",
@@ -59,7 +59,7 @@ export default function piMemory(pi: ExtensionAPI): void {
       replace: Type.Optional(
         Type.String({
           description:
-            "Existing entry filename to replace in the selected target, for example 2026-07-05-09-30-41.md. Omit to create a new entry.",
+            "Existing entry id to replace. For long-term, use an id from MEMORY.md / memory-read list (legacy timestamp filenames also work). For daily, use the entry filename, for example 2026-07-05-09-30-41.md. Omit to create a new entry.",
         }),
       ),
     }),

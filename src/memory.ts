@@ -7,6 +7,7 @@ export type MemoryKind = "long-term" | "daily";
 
 export interface MemoryPaths {
   root: string;
+  longTermFile: string;
   longTermDir: string;
   dailyDir: string;
 }
@@ -18,9 +19,21 @@ export interface MemoryEntry {
   content: string;
 }
 
+interface LongTermMemoryEntryRegion {
+  label: string;
+  fileName: string;
+  contentStart: number;
+  end: number;
+  content: string;
+}
+
 const ENTRY_EXTENSION = ".md";
+const LONG_TERM_MEMORY_FILE_NAME = "MEMORY.md";
 const ENTRY_FILE_PATTERN =
   /^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}(?:-\d+)?\.md$/u;
+const ENTRY_LABEL_PATTERN = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:-\d+)?$/u;
+const LONG_TERM_ENTRY_MARKER_PATTERN =
+  /^<!--\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:-\d+)?)\s*-->\r?\n?/gmu;
 
 export function expandHome(input: string): string {
   if (input === "~") return homedir();
@@ -72,6 +85,7 @@ export async function resolveMemoryDir(
 export function getMemoryPaths(root: string): MemoryPaths {
   return {
     root,
+    longTermFile: join(root, LONG_TERM_MEMORY_FILE_NAME),
     longTermDir: join(root, "long-term"),
     dailyDir: join(root, "daily"),
   };
@@ -102,6 +116,10 @@ export async function writeMemoryEntry(
   kind: MemoryKind,
   content: string,
 ): Promise<MemoryEntry> {
+  if (kind === "long-term") {
+    return appendLongTermMemoryEntry(root, content);
+  }
+
   const normalized = normalizeContent(content);
   const dir = directoryForKind(getMemoryPaths(root), kind);
   await mkdir(dir, { recursive: true });
@@ -119,6 +137,10 @@ export async function replaceMemoryEntry(
   fileName: string,
   content: string,
 ): Promise<MemoryEntry> {
+  if (kind === "long-term") {
+    return replaceLongTermMemoryEntry(root, fileName, content);
+  }
+
   const normalized = normalizeContent(content);
   const normalizedFileName = normalizeEntryFileName(fileName);
   const dir = directoryForKind(getMemoryPaths(root), kind);
@@ -141,31 +163,15 @@ export async function readMemoryEntries(
   root: string,
   kind: MemoryKind,
 ): Promise<MemoryEntry[]> {
-  const dir = directoryForKind(getMemoryPaths(root), kind);
-  let fileNames: string[];
-
-  try {
-    const entries = await readdir(dir, { withFileTypes: true });
-    fileNames = entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith(ENTRY_EXTENSION))
-      .map((entry) => entry.name)
-      .sort();
-  } catch (error) {
-    if (isNodeError(error) && error.code === "ENOENT") return [];
-    throw error;
-  }
-
-  return Promise.all(
-    fileNames.map(async (fileName) => {
-      const path = join(dir, fileName);
-      const content = await readFile(path, "utf8");
-      return { kind, fileName, path, content };
-    }),
-  );
+  if (kind === "long-term") return readLongTermMemoryEntries(root);
+  return readDirectoryMemoryEntries(root, kind);
 }
 
 export async function readLongTermMemory(root: string): Promise<string> {
-  const entries = await readMemoryEntries(root, "long-term");
+  const raw = await readOptionalFile(getMemoryPaths(root).longTermFile);
+  if (raw !== undefined && raw.trim()) return raw.trimEnd();
+
+  const entries = await readDirectoryMemoryEntries(root, "long-term");
   return entries.length === 0
     ? "No long-term memory entries."
     : formatEntries(entries);
@@ -184,23 +190,22 @@ export async function readDailyMemory(
 }
 
 export async function listMemoryEntries(root: string): Promise<string> {
-  const groups: Array<[label: string, kind: MemoryKind]> = [
-    ["long-term", "long-term"],
-    ["daily", "daily"],
-  ];
+  const longTermEntries = await readMemoryEntries(root, "long-term");
+  const dailyEntries = await readMemoryEntries(root, "daily");
 
-  const sections: string[] = [];
+  const longTermLines =
+    longTermEntries.length === 0
+      ? ["  (empty)"]
+      : longTermEntries.map((entry) => `  ${entry.fileName}`);
+  const dailyLines =
+    dailyEntries.length === 0
+      ? ["  (empty)"]
+      : dailyEntries.map((entry) => `  ${entry.fileName}`);
 
-  for (const [label, kind] of groups) {
-    const entries = await readMemoryEntries(root, kind);
-    const lines =
-      entries.length === 0
-        ? ["  (empty)"]
-        : entries.map((entry) => `  ${entry.fileName}`);
-    sections.push(`${label}:\n${lines.join("\n")}`);
-  }
-
-  return sections.join("\n\n");
+  return [
+    `long-term (${LONG_TERM_MEMORY_FILE_NAME}):\n${longTermLines.join("\n")}`,
+    `daily:\n${dailyLines.join("\n")}`,
+  ].join("\n\n");
 }
 
 export async function buildMemoryContext(
@@ -241,6 +246,132 @@ export async function buildMemoryContext(
   ].join("\n");
 }
 
+async function appendLongTermMemoryEntry(
+  root: string,
+  content: string,
+): Promise<MemoryEntry> {
+  const normalized = normalizeContent(content);
+  const paths = getMemoryPaths(root);
+  await mkdir(paths.root, { recursive: true });
+
+  const raw = await readOptionalFile(paths.longTermFile);
+  const existing = raw?.trim() ? raw : "";
+  const label = reserveLongTermEntryLabel(existing);
+  const separator = entrySeparatorForAppend(existing);
+  const entry = `<!-- ${label} -->\n${normalized}`;
+
+  await writeFile(
+    paths.longTermFile,
+    `${existing}${separator}${entry}`,
+    "utf8",
+  );
+
+  return {
+    kind: "long-term",
+    fileName: entryFileNameFromTimestampLabel(label),
+    path: paths.longTermFile,
+    content: normalized,
+  };
+}
+
+async function replaceLongTermMemoryEntry(
+  root: string,
+  entryId: string,
+  content: string,
+): Promise<MemoryEntry> {
+  const normalized = normalizeContent(content);
+  const label = normalizeLongTermEntryLabel(entryId);
+  const paths = getMemoryPaths(root);
+  const raw = await readOptionalFile(paths.longTermFile);
+
+  if (raw === undefined) {
+    throw new Error(
+      `No long-term memory file found at ${paths.longTermFile}; cannot replace ${entryId}`,
+    );
+  }
+
+  const matches = parseLongTermMemoryFile(raw).filter(
+    (entry) => entry.label === label,
+  );
+  if (matches.length === 0) {
+    throw new Error(`No long-term memory entry named ${entryId}`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`Multiple long-term memory entries named ${entryId}`);
+  }
+
+  const [match] = matches;
+  const after = raw.slice(match.end);
+  const separator = after.length > 0 ? "\n" : "";
+  const updated = `${raw.slice(0, match.contentStart)}${normalized}${separator}${after}`;
+
+  await writeFile(paths.longTermFile, updated, "utf8");
+
+  return {
+    kind: "long-term",
+    fileName: entryFileNameFromTimestampLabel(label),
+    path: paths.longTermFile,
+    content: normalized,
+  };
+}
+
+async function readLongTermMemoryEntries(root: string): Promise<MemoryEntry[]> {
+  const paths = getMemoryPaths(root);
+  const raw = await readOptionalFile(paths.longTermFile);
+
+  if (raw !== undefined) {
+    const entries = parseLongTermMemoryFile(raw);
+    if (entries.length > 0) {
+      return entries.map((entry) => ({
+        kind: "long-term" as const,
+        fileName: entry.fileName,
+        path: paths.longTermFile,
+        content: normalizeContentForRead(entry.content),
+      }));
+    }
+
+    return raw.trim()
+      ? [
+          {
+            kind: "long-term",
+            fileName: LONG_TERM_MEMORY_FILE_NAME,
+            path: paths.longTermFile,
+            content: normalizeContentForRead(raw),
+          },
+        ]
+      : [];
+  }
+
+  return readDirectoryMemoryEntries(root, "long-term");
+}
+
+async function readDirectoryMemoryEntries(
+  root: string,
+  kind: MemoryKind,
+): Promise<MemoryEntry[]> {
+  const dir = directoryForKind(getMemoryPaths(root), kind);
+  let fileNames: string[];
+
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    fileNames = entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(ENTRY_EXTENSION))
+      .map((entry) => entry.name)
+      .sort();
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") return [];
+    throw error;
+  }
+
+  return Promise.all(
+    fileNames.map(async (fileName) => {
+      const path = join(dir, fileName);
+      const content = await readFile(path, "utf8");
+      return { kind, fileName, path, content };
+    }),
+  );
+}
+
 function directoryForKind(paths: MemoryPaths, kind: MemoryKind): string {
   switch (kind) {
     case "long-term":
@@ -269,6 +400,38 @@ async function reserveEntryFileName(dir: string): Promise<string> {
   throw new Error(`Unable to reserve memory entry filename in ${dir}`);
 }
 
+function reserveLongTermEntryLabel(raw: string): string {
+  const base = timestampLabelFromFileName(`${formatEntryTimestamp()}.md`);
+  const existingLabels = new Set(
+    parseLongTermMemoryFile(raw).map((entry) => entry.label),
+  );
+
+  for (let suffix = 0; suffix < 10_000; suffix += 1) {
+    const label = suffix === 0 ? base : `${base}-${suffix}`;
+    if (!existingLabels.has(label)) return label;
+  }
+
+  throw new Error("Unable to reserve long-term memory entry label");
+}
+
+function parseLongTermMemoryFile(raw: string): LongTermMemoryEntryRegion[] {
+  const matches = [...raw.matchAll(LONG_TERM_ENTRY_MARKER_PATTERN)];
+
+  return matches.map((match, index) => {
+    const label = match[1];
+    const contentStart = (match.index ?? 0) + match[0].length;
+    const end = matches[index + 1]?.index ?? raw.length;
+
+    return {
+      label,
+      fileName: entryFileNameFromTimestampLabel(label),
+      contentStart,
+      end,
+      content: raw.slice(contentStart, end),
+    };
+  });
+}
+
 function formatEntries(entries: MemoryEntry[]): string {
   return entries
     .map((entry) => {
@@ -280,12 +443,33 @@ function formatEntries(entries: MemoryEntry[]): string {
 }
 
 function timestampLabelFromFileName(fileName: string): string {
-  if (!ENTRY_FILE_PATTERN.test(fileName))
+  if (!ENTRY_FILE_PATTERN.test(fileName)) {
     return basename(fileName, ENTRY_EXTENSION);
-  const [year, month, day, hour, minute, second] = fileName
-    .slice(0, -ENTRY_EXTENSION.length)
-    .split("-");
-  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  }
+
+  const parts = fileName.slice(0, -ENTRY_EXTENSION.length).split("-");
+  const [year, month, day, hour, minute, second] = parts;
+  const suffix = parts.length > 6 ? `-${parts.slice(6).join("-")}` : "";
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}${suffix}`;
+}
+
+function entryFileNameFromTimestampLabel(label: string): string {
+  if (!ENTRY_LABEL_PATTERN.test(label)) return `${label}${ENTRY_EXTENSION}`;
+
+  const [date, time] = label.split(" ");
+  return `${date}-${time.replaceAll(":", "-")}${ENTRY_EXTENSION}`;
+}
+
+function normalizeLongTermEntryLabel(entryId: string): string {
+  const trimmed = entryId.trim();
+  if (!trimmed) throw new Error("replace entry id is required");
+  if (trimmed !== basename(trimmed) || trimmed.includes("\\")) {
+    throw new Error("replace must be a memory entry id, not a path");
+  }
+
+  if (ENTRY_LABEL_PATTERN.test(trimmed)) return trimmed;
+  const normalizedFileName = normalizeEntryFileName(trimmed);
+  return timestampLabelFromFileName(normalizedFileName);
 }
 
 function normalizeEntryFileName(fileName: string): string {
@@ -309,6 +493,27 @@ function normalizeContent(content: string): string {
   const trimmed = content.trim();
   if (!trimmed) throw new Error("content is required");
   return `${trimmed}\n`;
+}
+
+function normalizeContentForRead(content: string): string {
+  const trimmed = content.trimEnd();
+  return trimmed ? `${trimmed}\n` : "";
+}
+
+function entrySeparatorForAppend(existing: string): string {
+  if (!existing) return "";
+  if (existing.endsWith("\n\n")) return "";
+  if (existing.endsWith("\n")) return "\n";
+  return "\n\n";
+}
+
+async function readOptionalFile(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 function pad(value: number): string {

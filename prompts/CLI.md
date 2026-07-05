@@ -8,7 +8,7 @@ Use `memory_write` to write memory entries.
 
 - `target: "daily"` — what happened / what was decided
 - `target: "long-term"` — durable fact or preference
-- `replace: "{date}-{time}.md"` — optional; replace a specific existing entry in the selected target instead of creating a new one
+- `replace` — optional; replace an existing entry in the selected target instead of creating a new one. For long-term, use an entry id from `memory-read list` / `{memory}/MEMORY.md` (legacy timestamp filenames also work). For daily, use the daily entry filename.
 
 ### When to write
 
@@ -19,9 +19,14 @@ Use `memory_write` to write memory entries.
 
 ### Storage layout
 
-Memory entries are individual Markdown files:
+Long-term memory is a single Markdown file:
 
-- Long-term: `{memory}/long-term/{date}-{time}.md`
+- Long-term: `{memory}/MEMORY.md`
+
+Long-term entries are appended as timestamped Markdown sections: a marker such as `<!-- 2026-07-05 09:30:41 -->`, followed by that entry's Markdown content.
+
+Daily memory remains one Markdown file per entry:
+
 - Daily: `{memory}/daily/{date}-{time}.md`
 
-Current and recent memory is automatically injected into every prompt. Use `memory-read long-term` for the full long-term memory, `memory-read daily [YYYY-MM-DD]` for day-specific entries, and `memory-read list` to find entry filenames for replacement.
+Current and recent memory is automatically injected into every prompt. Use `memory-read long-term` for the full long-term memory, `memory-read daily [YYYY-MM-DD]` for day-specific entries, and `memory-read list` to find replace ids/filenames.
