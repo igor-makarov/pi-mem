@@ -1,0 +1,30 @@
+{
+  "name": "ego-mem",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Empty pi extension package.",
+  "keywords": [
+    "pi-package"
+  ],
+  "scripts": {
+    "format:write": "prettier --write .",
+    "typecheck": "tsc --noEmit"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^0.80.3",
+    "prettier": "^3.9.4",
+    "typescript": "^6.0.3"
+  }
+}
