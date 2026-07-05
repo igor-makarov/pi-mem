@@ -39,7 +39,7 @@ export function resolveConfiguredPath(
 export async function resolveMemoryDir(
   projectDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
 ): Promise<string> {
-  const envDir = process.env.EGO_MEMORY_DIR;
+  const envDir = process.env.PI_MEM_DIR;
   if (envDir?.trim()) {
     return resolveConfiguredPath(envDir, projectDir);
   }
@@ -65,7 +65,7 @@ export async function resolveMemoryDir(
     }
   }
 
-  if (!configuredDir) return join(projectDir, "ego-memory");
+  if (!configuredDir) return join(projectDir, "pi-mem");
   return resolveConfiguredPath(configuredDir, projectDir);
 }
 

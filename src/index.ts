@@ -28,7 +28,7 @@ interface MemoryWriteDetails {
   replace?: string;
 }
 
-export default function egoMemory(pi: ExtensionAPI): void {
+export default function piMemory(pi: ExtensionAPI): void {
   let hadToolCallThisRun = false;
 
   pi.on("agent_start", () => {

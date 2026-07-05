@@ -1,9 +1,9 @@
 {
-  "name": "ego-mem",
+  "name": "pi-mem",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Persistent memory system for pi with TypeScript CLI scripts.",
+  "description": "pi-mem persistent memory system for pi with TypeScript CLI scripts.",
   "keywords": [
     "pi-package"
   ],
