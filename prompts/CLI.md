@@ -28,5 +28,6 @@ Long-term entries are appended as timestamped Markdown sections: a marker such a
 Daily memory remains one Markdown file per entry:
 
 - Daily: `{memory}/daily/{date}-{time}.md`
+- Backwards-compatible daily reads: `{memory}/daily/{date}.md` is also injected when present.
 
 Current and recent memory is automatically injected into every prompt. Use `memory-read long-term` for the full long-term memory, `memory-read daily [YYYY-MM-DD]` for day-specific entries, and `memory-read list` to find replace ids/filenames.

@@ -181,8 +181,11 @@ export async function readDailyMemory(
   root: string,
   date = formatDate(),
 ): Promise<string> {
-  const entries = (await readMemoryEntries(root, "daily")).filter((entry) =>
-    entry.fileName.startsWith(`${date}-`),
+  const legacyFileName = `${date}${ENTRY_EXTENSION}`;
+  const entries = (await readMemoryEntries(root, "daily")).filter(
+    (entry) =>
+      entry.fileName === legacyFileName ||
+      entry.fileName.startsWith(`${date}-`),
   );
   return entries.length === 0
     ? `No daily entries for ${date}.`
