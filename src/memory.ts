@@ -47,6 +47,7 @@ export async function resolveMemoryDir(
   let configuredDir: string | undefined;
 
   for (const configPath of [
+    join(homedir(), ".pi", "agent", "memory.json"),
     join(projectDir, ".pi", "memory.json"),
     join(projectDir, ".pi", "memory.local.json"),
   ]) {
@@ -54,7 +55,7 @@ export async function resolveMemoryDir(
     try {
       raw = await readFile(configPath, "utf8");
     } catch (error) {
-      if (isNodeError(error) && error.code === "ENOENT") continue;
+      if (isMissingOrUnreadableConfig(error)) continue;
       throw error;
     }
 
@@ -312,6 +313,15 @@ function normalizeContent(content: string): string {
 
 function pad(value: number): string {
   return value.toString().padStart(2, "0");
+}
+
+function isMissingOrUnreadableConfig(error: unknown): boolean {
+  return (
+    isNodeError(error) &&
+    (error.code === "ENOENT" ||
+      error.code === "EACCES" ||
+      error.code === "EPERM")
+  );
 }
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
