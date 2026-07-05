@@ -27,6 +27,12 @@ interface LongTermMemoryEntryRegion {
   content: string;
 }
 
+interface DailyMemoryContextSection {
+  date: string;
+  label: string;
+  content: string;
+}
+
 const ENTRY_EXTENSION = ".md";
 const LONG_TERM_MEMORY_FILE_NAME = "MEMORY.md";
 const ENTRY_FILE_PATTERN =
@@ -181,15 +187,8 @@ export async function readDailyMemory(
   root: string,
   date = formatDate(),
 ): Promise<string> {
-  const legacyFileName = `${date}${ENTRY_EXTENSION}`;
-  const entries = (await readMemoryEntries(root, "daily")).filter(
-    (entry) =>
-      entry.fileName === legacyFileName ||
-      entry.fileName.startsWith(`${date}-`),
-  );
-  return entries.length === 0
-    ? `No daily entries for ${date}.`
-    : formatEntries(entries);
+  const entries = await readDailyMemoryEntriesForDate(root, date);
+  return formatDailyMemory(date, entries);
 }
 
 export async function listMemoryEntries(root: string): Promise<string> {
@@ -216,8 +215,7 @@ export async function buildMemoryContext(
   cwd: string,
 ): Promise<string> {
   const root = await resolveMemoryDir(cwd);
-  const today = formatDate();
-  const yesterday = formatDate(addDays(new Date(), -1));
+  const dailySections = await buildDailyMemoryContextSections(root);
   const cliPrompt = await readFile(
     join(packageRoot, "prompts", "CLI.md"),
     "utf8",
@@ -239,14 +237,109 @@ export async function buildMemoryContext(
     "",
     await readLongTermMemory(root),
     "",
-    `## Daily memory: ${today} (today)`,
-    "",
-    await readDailyMemory(root, today),
-    "",
-    `## Daily memory: ${yesterday} (yesterday)`,
-    "",
-    await readDailyMemory(root, yesterday),
-  ].join("\n");
+    ...dailySections.flatMap((section) => [
+      `## Daily memory: ${section.date} (${section.label})`,
+      "",
+      section.content,
+      "",
+    ]),
+  ]
+    .join("\n")
+    .trimEnd();
+}
+
+async function buildDailyMemoryContextSections(
+  root: string,
+  now = new Date(),
+): Promise<DailyMemoryContextSection[]> {
+  const entriesByDate = groupDailyEntriesByDate(
+    await readMemoryEntries(root, "daily"),
+  );
+  const today = formatDate(now);
+  const selectedDates = [...entriesByDate.keys()]
+    .filter((date) => date <= today)
+    .sort()
+    .reverse()
+    .slice(0, 2);
+
+  if (selectedDates.length === 0) {
+    selectedDates.push(formatDate(addDays(now, -1)));
+  }
+
+  if (selectedDates.length === 1) {
+    selectedDates.push(
+      formatDate(addDays(parseLocalDate(selectedDates[0]), -1)),
+    );
+  }
+
+  return selectedDates.map((date) => ({
+    date,
+    label: relativeDateLabel(date, now),
+    content: formatDailyMemory(date, entriesByDate.get(date) ?? []),
+  }));
+}
+
+function groupDailyEntriesByDate(
+  entries: MemoryEntry[],
+): Map<string, MemoryEntry[]> {
+  const entriesByDate = new Map<string, MemoryEntry[]>();
+
+  for (const entry of entries) {
+    const date = dailyEntryDateFromFileName(entry.fileName);
+    if (!date) continue;
+
+    const entriesForDate = entriesByDate.get(date) ?? [];
+    entriesForDate.push(entry);
+    entriesByDate.set(date, entriesForDate);
+  }
+
+  return entriesByDate;
+}
+
+function dailyEntryDateFromFileName(fileName: string): string | undefined {
+  return /^(\d{4}-\d{2}-\d{2})(?:-|\.md$)/u.exec(fileName)?.[1];
+}
+
+function relativeDateLabel(date: string, now: Date): string {
+  const today = parseLocalDate(formatDate(now));
+  const target = parseLocalDate(date);
+  const daysAgo = Math.round(
+    (today.getTime() - target.getTime()) / (24 * 60 * 60 * 1000),
+  );
+
+  switch (daysAgo) {
+    case 0:
+      return "today";
+    case 1:
+      return "yesterday";
+    case 2:
+      return "day before yesterday";
+    default:
+      return daysAgo > 0 ? `${daysAgo} days ago` : `${-daysAgo} days from now`;
+  }
+}
+
+function parseLocalDate(date: string): Date {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+async function readDailyMemoryEntriesForDate(
+  root: string,
+  date: string,
+): Promise<MemoryEntry[]> {
+  const legacyFileName = `${date}${ENTRY_EXTENSION}`;
+  return (await readMemoryEntries(root, "daily")).filter(
+    (entry) =>
+      entry.fileName === legacyFileName ||
+      entry.fileName.startsWith(`${date}-`),
+  );
+}
+
+function formatDailyMemory(date: string, entries: MemoryEntry[]): string {
+  return entries.length === 0
+    ? `No daily entries for ${date}.`
+    : formatEntries(entries);
 }
 
 async function appendLongTermMemoryEntry(
