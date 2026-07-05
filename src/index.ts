@@ -4,11 +4,14 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import {
   type ExtensionAPI,
   type SessionEntry,
+  type TurnEndEvent,
   withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
+import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   buildMemoryContext,
+  type MemoryKind,
   replaceMemoryEntry,
   resolveMemoryDir,
   writeMemoryEntry,
@@ -17,7 +20,25 @@ import {
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IGNORED_CONTEXT_CUSTOM_TYPES = new Set(["latest-memory"]);
 
+interface MemoryWriteDetails {
+  target: MemoryKind;
+  fileName: string;
+  path: string;
+  content: string;
+  replace?: string;
+}
+
 export default function egoMemory(pi: ExtensionAPI): void {
+  let hadToolCallThisRun = false;
+
+  pi.on("agent_start", () => {
+    hadToolCallThisRun = false;
+  });
+
+  pi.on("tool_execution_start", () => {
+    hadToolCallThisRun = true;
+  });
+
   pi.registerTool({
     name: "memory_write",
     label: "Memory Write",
@@ -63,9 +84,38 @@ export default function egoMemory(pi: ExtensionAPI): void {
           target: params.target,
           fileName: entry.fileName,
           path: entry.path,
+          content: entry.content.trimEnd(),
           replace,
-        },
+        } satisfies MemoryWriteDetails,
       };
+    },
+    renderCall(args, theme, context) {
+      if (!context.isPartial) return new Container();
+      return new Text(
+        theme.fg("toolTitle", theme.bold("memory_write ")) +
+          theme.fg("muted", args.target),
+        0,
+        0,
+      );
+    },
+    renderResult(result, _options, theme) {
+      const details = result.details as MemoryWriteDetails | undefined;
+      if (!details) {
+        const firstContent = result.content[0];
+        return new Text(
+          firstContent?.type === "text" ? firstContent.text : "",
+          0,
+          0,
+        );
+      }
+
+      const header = `${theme.fg("toolTitle", theme.bold("memory_write "))}${theme.fg("muted", details.target)} ${theme.fg("dim", details.fileName)}`;
+      const content = details.content
+        .split("\n")
+        .map((line) => theme.fg("toolOutput", line))
+        .join("\n");
+
+      return new Text(`${header}\n${content}`, 0, 0);
     },
   });
 
@@ -83,7 +133,12 @@ export default function egoMemory(pi: ExtensionAPI): void {
   });
 
   pi.on("turn_end", async (event, ctx) => {
-    if (event.toolResults.length > 0) return;
+    if (isAbortedTurn(event.message)) return;
+    if (event.toolResults.length > 0) {
+      hadToolCallThisRun = true;
+      return;
+    }
+    if (!hadToolCallThisRun) return;
     if (ctx.hasPendingMessages()) return;
     if (isCurrentRunMemoryPrompt(ctx.sessionManager.getBranch())) return;
 
@@ -100,6 +155,10 @@ export default function egoMemory(pi: ExtensionAPI): void {
       },
     );
   });
+}
+
+function isAbortedTurn(message: TurnEndEvent["message"]): boolean {
+  return message.role === "assistant" && message.stopReason === "aborted";
 }
 
 function isCurrentRunMemoryPrompt(entries: SessionEntry[]): boolean {
