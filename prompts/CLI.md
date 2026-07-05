@@ -10,25 +10,6 @@ Use `memory_write` to write memory entries.
 - `target: "long-term"` — durable fact or preference
 - `replace: "{date}-{time}.md"` — optional; replace a specific existing entry in the selected target instead of creating a new one
 
-### CLI fallback
-
-**Write to memory:**
-
-```bash
-memory-write daily "what happened / what was decided"
-memory-write long-term "durable fact or preference"
-memory-write daily --replace "{date}-{time}.md" "replacement content"
-memory-write long-term --replace "{date}-{time}.md" "replacement content"
-```
-
-**Read memory:**
-
-```bash
-memory-read long-term
-memory-read daily [YYYY-MM-DD]
-memory-read list
-```
-
 ### When to write
 
 - Decisions, preferences, durable facts → `memory-write long-term`
