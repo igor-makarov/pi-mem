@@ -538,7 +538,16 @@ function formatEntries(entries: MemoryEntry[]): string {
     .join("\n\n");
 }
 
-function timestampLabelFromFileName(fileName: string): string {
+export function formatMemoryEntryLocation(
+  path: string,
+  timestamp: string,
+): string {
+  return timestampLabelFromFileName(basename(path)) === timestamp
+    ? path
+    : `${path}: ${timestamp}`;
+}
+
+export function timestampLabelFromFileName(fileName: string): string {
   if (!ENTRY_FILE_PATTERN.test(fileName)) {
     return basename(fileName, ENTRY_EXTENSION);
   }

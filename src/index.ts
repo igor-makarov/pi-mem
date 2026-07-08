@@ -11,9 +11,11 @@ import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   buildMemoryContext,
+  formatMemoryEntryLocation,
   type MemoryKind,
   replaceMemoryEntry,
   resolveMemoryDir,
+  timestampLabelFromFileName,
   writeMemoryEntry,
 } from "./memory.ts";
 
@@ -22,7 +24,7 @@ const IGNORED_CONTEXT_CUSTOM_TYPES = new Set(["latest-memory"]);
 
 interface MemoryWriteDetails {
   target: MemoryKind;
-  fileName: string;
+  timestamp: string;
   path: string;
   content: string;
   replace?: string;
@@ -72,17 +74,19 @@ export default function piMemory(pi: ExtensionAPI): void {
           : writeMemoryEntry(root, params.target, params.content),
       );
       const action = replace ? "Replaced" : "Wrote";
+      const timestamp = timestampLabelFromFileName(entry.fileName);
+      const location = formatMemoryEntryLocation(entry.path, timestamp);
 
       return {
         content: [
           {
             type: "text",
-            text: `${action} ${params.target} memory entry: ${entry.path}`,
+            text: `${action} ${params.target} memory entry: ${location}`,
           },
         ],
         details: {
           target: params.target,
-          fileName: entry.fileName,
+          timestamp,
           path: entry.path,
           content: entry.content.trimEnd(),
           replace,
@@ -110,7 +114,7 @@ export default function piMemory(pi: ExtensionAPI): void {
       }
 
       const header = `${theme.fg("toolTitle", theme.bold("memory_write "))}${theme.fg("muted", details.target)} ${theme.fg("dim", details.path)}`;
-      const content = details.content
+      const content = `<!-- ${details.timestamp} -->\n${details.content}`
         .split("\n")
         .map((line) => theme.fg("toolOutput", line))
         .join("\n");
