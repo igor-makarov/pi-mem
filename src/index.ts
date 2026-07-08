@@ -12,6 +12,8 @@ import { Type } from "typebox";
 import {
   buildMemoryContext,
   formatMemoryEntryLocation,
+  hashMemoryContent,
+  type MemoryEntryReference,
   type MemoryKind,
   replaceMemoryEntry,
   resolveMemoryDir,
@@ -28,6 +30,11 @@ interface MemoryWriteDetails {
   path: string;
   content: string;
   replace?: string;
+}
+
+interface LatestMemoryDetails {
+  version: 1;
+  entries: MemoryEntryReference[];
 }
 
 export default function piMemory(pi: ExtensionAPI): void {
@@ -124,14 +131,25 @@ export default function piMemory(pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
-    const context = await buildMemoryContext(PACKAGE_ROOT, ctx.cwd);
-    if (!context.trim()) return;
+    const branch = ctx.sessionManager.getBranch();
+    const previousInjections = collectLatestMemoryInjections(branch);
+    const writtenEntries = collectMemoryWriteEntries(branch);
+    const context = await buildMemoryContext(PACKAGE_ROOT, ctx.cwd, {
+      exclude: [...previousInjections.entries, ...writtenEntries],
+      includePrompt: !previousInjections.found,
+      skipIfNoEntries: previousInjections.found,
+    });
+    if (!context.content.trim()) return;
 
     return {
       message: {
         customType: "latest-memory",
-        content: context,
+        content: context.content,
         display: false,
+        details: {
+          version: 1,
+          entries: context.entries,
+        } satisfies LatestMemoryDetails,
       },
     };
   });
@@ -194,4 +212,187 @@ function isCurrentRunMemoryPrompt(entries: SessionEntry[]): boolean {
   }
 
   return false;
+}
+
+function collectLatestMemoryInjections(entries: SessionEntry[]): {
+  found: boolean;
+  entries: MemoryEntryReference[];
+} {
+  const references: MemoryEntryReference[] = [];
+  let found = false;
+
+  for (const entry of entries) {
+    if (entry.type === "custom_message") {
+      if (entry.customType !== "latest-memory") continue;
+      found = true;
+      references.push(
+        ...referencesFromLatestMemoryEntry(entry.details, entry.content),
+      );
+      continue;
+    }
+
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message.role !== "custom" || message.customType !== "latest-memory") {
+      continue;
+    }
+
+    found = true;
+    references.push(
+      ...referencesFromLatestMemoryEntry(message.details, message.content),
+    );
+  }
+
+  return { found, entries: references };
+}
+
+function referencesFromLatestMemoryEntry(
+  details: unknown,
+  content: unknown,
+): MemoryEntryReference[] {
+  const detailedReferences = referencesFromLatestMemoryDetails(details);
+  if (detailedReferences) return detailedReferences;
+  return referencesFromInjectedMemoryContent(content);
+}
+
+function referencesFromLatestMemoryDetails(
+  details: unknown,
+): MemoryEntryReference[] | undefined {
+  if (!isObject(details) || !Array.isArray(details.entries)) return undefined;
+
+  const references: MemoryEntryReference[] = [];
+  for (const entry of details.entries) {
+    if (!isObject(entry)) continue;
+    if (!isMemoryKind(entry.target) || typeof entry.timestamp !== "string") {
+      continue;
+    }
+
+    references.push({
+      target: entry.target,
+      timestamp: entry.timestamp,
+      path: typeof entry.path === "string" ? entry.path : undefined,
+      contentHash:
+        typeof entry.contentHash === "string" ? entry.contentHash : undefined,
+    });
+  }
+
+  return references;
+}
+
+function collectMemoryWriteEntries(
+  entries: SessionEntry[],
+): MemoryEntryReference[] {
+  const references: MemoryEntryReference[] = [];
+
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (
+      message.role !== "toolResult" ||
+      message.toolName !== "memory_write" ||
+      message.isError
+    ) {
+      continue;
+    }
+
+    const details = message.details;
+    if (!isObject(details)) continue;
+    if (!isMemoryKind(details.target)) continue;
+
+    const timestamp = memoryWriteDetailsTimestamp(details);
+    if (!timestamp) continue;
+
+    references.push({
+      target: details.target,
+      timestamp,
+      path: typeof details.path === "string" ? details.path : undefined,
+      contentHash:
+        typeof details.content === "string"
+          ? hashMemoryContent(details.content)
+          : undefined,
+    });
+  }
+
+  return references;
+}
+
+function memoryWriteDetailsTimestamp(
+  details: Record<string, unknown>,
+): string | undefined {
+  if (typeof details.timestamp === "string") return details.timestamp;
+  if (typeof details.fileName === "string") {
+    return timestampLabelFromFileName(details.fileName);
+  }
+  return undefined;
+}
+
+const INJECTED_ENTRY_MARKER_PATTERN =
+  /^<!--\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:-\d+)?)\s*-->\s*$/u;
+
+function referencesFromInjectedMemoryContent(
+  content: unknown,
+): MemoryEntryReference[] {
+  const text = customContentToText(content);
+  if (!text) return [];
+
+  const references: MemoryEntryReference[] = [];
+  const lines = text.split(/\r?\n/u);
+  let target: MemoryKind | undefined;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.startsWith("## Long-term memory")) {
+      target = "long-term";
+      continue;
+    }
+    if (line.startsWith("## Daily memory:")) {
+      target = "daily";
+      continue;
+    }
+
+    const match = INJECTED_ENTRY_MARKER_PATTERN.exec(line);
+    if (!match || !target) continue;
+
+    const contentLines: string[] = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const nextLine = lines[j];
+      if (
+        INJECTED_ENTRY_MARKER_PATTERN.test(nextLine) ||
+        nextLine.startsWith("## Long-term memory") ||
+        nextLine.startsWith("## Daily memory:")
+      ) {
+        break;
+      }
+      contentLines.push(nextLine);
+    }
+
+    references.push({
+      target,
+      timestamp: match[1],
+      contentHash: hashMemoryContent(contentLines.join("\n")),
+    });
+  }
+
+  return references;
+}
+
+function customContentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+
+  return content
+    .flatMap((part) =>
+      isObject(part) && part.type === "text" && typeof part.text === "string"
+        ? [part.text]
+        : [],
+    )
+    .join("\n");
+}
+
+function isMemoryKind(value: unknown): value is MemoryKind {
+  return value === "long-term" || value === "daily";
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }

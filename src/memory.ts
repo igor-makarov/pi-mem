@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -17,6 +18,24 @@ export interface MemoryEntry {
   fileName: string;
   path: string;
   content: string;
+}
+
+export interface MemoryEntryReference {
+  target: MemoryKind;
+  timestamp: string;
+  path?: string;
+  contentHash?: string;
+}
+
+export interface BuiltMemoryContext {
+  content: string;
+  entries: MemoryEntryReference[];
+}
+
+export interface BuildMemoryContextOptions {
+  exclude?: Iterable<MemoryEntryReference>;
+  includePrompt?: boolean;
+  skipIfNoEntries?: boolean;
 }
 
 interface LongTermMemoryEntryRegion {
@@ -213,41 +232,72 @@ export async function listMemoryEntries(root: string): Promise<string> {
 export async function buildMemoryContext(
   packageRoot: string,
   cwd: string,
-): Promise<string> {
+  options: BuildMemoryContextOptions = {},
+): Promise<BuiltMemoryContext> {
   const root = await resolveMemoryDir(cwd);
-  const dailySections = await buildDailyMemoryContextSections(root);
-  const cliPrompt = await readFile(
-    join(packageRoot, "prompts", "CLI.md"),
-    "utf8",
+  const exclusion = createMemoryEntryExclusion(options.exclude ?? []);
+  const longTermEntries = filterExcludedMemoryEntries(
+    await readMemoryEntries(root, "long-term"),
+    exclusion,
+  );
+  const dailyEntries = filterExcludedMemoryEntries(
+    await readMemoryEntries(root, "daily"),
+    exclusion,
+  );
+  const injectedEntries = [...longTermEntries, ...dailyEntries].map(
+    memoryEntryReference,
   );
 
-  return [
-    cliPrompt.trimEnd(),
-    "",
-    "---",
-    "",
-    "## Long-term memory",
-    "",
-    await readLongTermMemory(root),
-    "",
+  if (injectedEntries.length === 0 && options.skipIfNoEntries) {
+    return { content: "", entries: [] };
+  }
+
+  const includePrompt = options.includePrompt ?? true;
+  const includeEmptySections = !options.skipIfNoEntries;
+  const sections: string[] = [];
+
+  if (includePrompt) {
+    const cliPrompt = await readFile(
+      join(packageRoot, "prompts", "CLI.md"),
+      "utf8",
+    );
+    sections.push(cliPrompt.trimEnd(), "", "---", "");
+  }
+
+  if (longTermEntries.length > 0 || includeEmptySections) {
+    sections.push(
+      "## Long-term memory",
+      "",
+      longTermEntries.length === 0
+        ? "No long-term memory entries."
+        : formatEntries(longTermEntries),
+      "",
+    );
+  }
+
+  const dailySections = buildDailyMemoryContextSectionsFromEntries(
+    dailyEntries,
+    new Date(),
+    includeEmptySections,
+  );
+  sections.push(
     ...dailySections.flatMap((section) => [
       `## Daily memory: ${section.date} (${section.label})`,
       "",
       section.content,
       "",
     ]),
-  ]
-    .join("\n")
-    .trimEnd();
+  );
+
+  return { content: sections.join("\n").trimEnd(), entries: injectedEntries };
 }
 
-async function buildDailyMemoryContextSections(
-  root: string,
+function buildDailyMemoryContextSectionsFromEntries(
+  entries: MemoryEntry[],
   now = new Date(),
-): Promise<DailyMemoryContextSection[]> {
-  const entriesByDate = groupDailyEntriesByDate(
-    await readMemoryEntries(root, "daily"),
-  );
+  includeEmptyFallbacks = true,
+): DailyMemoryContextSection[] {
+  const entriesByDate = groupDailyEntriesByDate(entries);
   const today = formatDate(now);
   const selectedDates = [...entriesByDate.keys()]
     .filter((date) => date <= today)
@@ -255,11 +305,11 @@ async function buildDailyMemoryContextSections(
     .reverse()
     .slice(0, 2);
 
-  if (selectedDates.length === 0) {
+  if (includeEmptyFallbacks && selectedDates.length === 0) {
     selectedDates.push(formatDate(addDays(now, -1)));
   }
 
-  if (selectedDates.length === 1) {
+  if (includeEmptyFallbacks && selectedDates.length === 1) {
     selectedDates.push(
       formatDate(addDays(parseLocalDate(selectedDates[0]), -1)),
     );
@@ -529,6 +579,67 @@ function formatEntries(entries: MemoryEntry[]): string {
       return `<!-- ${label} -->\n${content}`;
     })
     .join("\n\n");
+}
+
+export function memoryEntryReference(entry: MemoryEntry): MemoryEntryReference {
+  return {
+    target: entry.kind,
+    timestamp: timestampLabelFromFileName(entry.fileName),
+    path: entry.path,
+    contentHash: hashMemoryContent(entry.content),
+  };
+}
+
+export function hashMemoryContent(content: string): string {
+  return createHash("sha256").update(content.trimEnd()).digest("hex");
+}
+
+function filterExcludedMemoryEntries(
+  entries: MemoryEntry[],
+  exclusion: MemoryEntryExclusion,
+): MemoryEntry[] {
+  return entries.filter((entry) => !isMemoryEntryExcluded(entry, exclusion));
+}
+
+interface MemoryEntryExclusion {
+  exact: Set<string>;
+  broad: Set<string>;
+}
+
+function createMemoryEntryExclusion(
+  references: Iterable<MemoryEntryReference>,
+): MemoryEntryExclusion {
+  const exact = new Set<string>();
+  const broad = new Set<string>();
+
+  for (const reference of references) {
+    if (reference.contentHash) {
+      exact.add(memoryEntryReferenceExactKey(reference));
+    } else {
+      broad.add(memoryEntryReferenceBroadKey(reference));
+    }
+  }
+
+  return { exact, broad };
+}
+
+function isMemoryEntryExcluded(
+  entry: MemoryEntry,
+  exclusion: MemoryEntryExclusion,
+): boolean {
+  const reference = memoryEntryReference(entry);
+  return (
+    exclusion.exact.has(memoryEntryReferenceExactKey(reference)) ||
+    exclusion.broad.has(memoryEntryReferenceBroadKey(reference))
+  );
+}
+
+function memoryEntryReferenceExactKey(reference: MemoryEntryReference): string {
+  return `${memoryEntryReferenceBroadKey(reference)}\0${reference.contentHash ?? ""}`;
+}
+
+function memoryEntryReferenceBroadKey(reference: MemoryEntryReference): string {
+  return `${reference.target}\0${reference.timestamp}`;
 }
 
 export function formatMemoryEntryLocation(
