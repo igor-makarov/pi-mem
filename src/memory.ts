@@ -32,10 +32,12 @@ export interface BuiltMemoryContext {
   entries: MemoryEntryReference[];
 }
 
+export interface BuildMemoryContextIncrementalOptions {
+  exclude: Iterable<MemoryEntryReference>;
+}
+
 export interface BuildMemoryContextOptions {
-  exclude?: Iterable<MemoryEntryReference>;
-  includePrompt?: boolean;
-  skipIfNoEntries?: boolean;
+  incrementalOptions?: BuildMemoryContextIncrementalOptions;
 }
 
 interface LongTermMemoryEntryRegion {
@@ -235,7 +237,11 @@ export async function buildMemoryContext(
   options: BuildMemoryContextOptions = {},
 ): Promise<BuiltMemoryContext> {
   const root = await resolveMemoryDir(cwd);
-  const exclusion = createMemoryEntryExclusion(options.exclude ?? []);
+  const incrementalOptions = options.incrementalOptions;
+  const isIncremental = incrementalOptions !== undefined;
+  const exclusion = createMemoryEntryExclusion(
+    incrementalOptions?.exclude ?? [],
+  );
   const longTermEntries = filterExcludedMemoryEntries(
     await readMemoryEntries(root, "long-term"),
     exclusion,
@@ -248,15 +254,14 @@ export async function buildMemoryContext(
     memoryEntryReference,
   );
 
-  if (injectedEntries.length === 0 && options.skipIfNoEntries) {
+  if (injectedEntries.length === 0 && isIncremental) {
     return { content: "", entries: [] };
   }
 
-  const includePrompt = options.includePrompt ?? true;
-  const includeEmptySections = !options.skipIfNoEntries;
+  const includeEmptySections = !isIncremental;
   const sections: string[] = [];
 
-  if (includePrompt) {
+  if (!isIncremental) {
     const cliPrompt = await readFile(
       join(packageRoot, "prompts", "CLI.md"),
       "utf8",

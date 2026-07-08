@@ -37,6 +37,13 @@ interface LatestMemoryDetails {
   entries: MemoryEntryReference[];
 }
 
+interface LatestMemoryMessage {
+  customType: "latest-memory";
+  content: string;
+  display: false;
+  details: LatestMemoryDetails;
+}
+
 export default function piMemory(pi: ExtensionAPI): void {
   let hadToolCallThisRun = false;
 
@@ -133,25 +140,36 @@ export default function piMemory(pi: ExtensionAPI): void {
   pi.on("before_agent_start", async (_event, ctx) => {
     const branch = ctx.sessionManager.getBranch();
     const previousInjections = collectLatestMemoryInjections(branch);
-    const writtenEntries = collectMemoryWriteEntries(branch);
+    const incrementalMemoryInjection =
+      previousInjections.found &&
+      !hasCompactionAfterLatestMemoryInjection(branch);
     const context = await buildMemoryContext(PACKAGE_ROOT, ctx.cwd, {
-      exclude: [...previousInjections.entries, ...writtenEntries],
-      includePrompt: !previousInjections.found,
-      skipIfNoEntries: previousInjections.found,
+      incrementalOptions: incrementalMemoryInjection
+        ? {
+            exclude: [
+              ...previousInjections.entries,
+              ...collectMemoryWriteEntries(branch),
+            ],
+          }
+        : undefined,
     });
-    if (!context.content.trim()) return;
+    const message = createLatestMemoryMessage(context);
+    if (!message) return;
 
-    return {
-      message: {
-        customType: "latest-memory",
-        content: context.content,
-        display: false,
-        details: {
-          version: 1,
-          entries: context.entries,
-        } satisfies LatestMemoryDetails,
-      },
-    };
+    return { message };
+  });
+
+  pi.on("session_compact", async (event, ctx) => {
+    if (event.reason !== "manual" && !event.willRetry) return;
+
+    const context = await buildMemoryContext(PACKAGE_ROOT, ctx.cwd);
+    const message = createLatestMemoryMessage(context);
+    if (!message) return;
+
+    pi.sendMessage(
+      message,
+      event.willRetry ? { deliverAs: "steer" } : undefined,
+    );
   });
 
   pi.on("turn_end", async (event, ctx) => {
@@ -212,6 +230,47 @@ function isCurrentRunMemoryPrompt(entries: SessionEntry[]): boolean {
   }
 
   return false;
+}
+
+function createLatestMemoryMessage(context: {
+  content: string;
+  entries: MemoryEntryReference[];
+}): LatestMemoryMessage | undefined {
+  if (!context.content.trim()) return undefined;
+
+  return {
+    customType: "latest-memory",
+    content: context.content,
+    display: false,
+    details: {
+      version: 1,
+      entries: context.entries,
+    },
+  };
+}
+
+function hasCompactionAfterLatestMemoryInjection(
+  entries: SessionEntry[],
+): boolean {
+  let sawCompaction = false;
+
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (isLatestMemoryInjectionEntry(entry)) return sawCompaction;
+    if (entry.type === "compaction") sawCompaction = true;
+  }
+
+  return sawCompaction;
+}
+
+function isLatestMemoryInjectionEntry(entry: SessionEntry): boolean {
+  if (entry.type === "custom_message") {
+    return entry.customType === "latest-memory";
+  }
+
+  if (entry.type !== "message") return false;
+  const message = entry.message;
+  return message.role === "custom" && message.customType === "latest-memory";
 }
 
 function collectLatestMemoryInjections(entries: SessionEntry[]): {
