@@ -224,13 +224,6 @@ export async function buildMemoryContext(
   return [
     cliPrompt.trimEnd(),
     "",
-    "### Command paths",
-    "",
-    "If the command names are not on PATH, run these exact commands via bash:",
-    "",
-    `- \`memory-read\`: \`node ${JSON.stringify(join(packageRoot, "bin", "memory-read.ts"))}\``,
-    `- \`memory-write\`: \`node ${JSON.stringify(join(packageRoot, "bin", "memory-write.ts"))}\``,
-    "",
     "---",
     "",
     "## Long-term memory",
